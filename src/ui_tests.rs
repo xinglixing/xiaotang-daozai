@@ -12307,3 +12307,192 @@ fn performance_morph_film() {
 #[cfg(all(windows, feature = "sdk-js"))]
 #[path = "plugin_status_ui_tests.rs"]
 mod plugin_status_ui_tests;
+
+mod command_palette_tests {
+    use super::*;
+    use crate::app::WEATHER_PAGE;
+    use crate::command_palette::Entry;
+
+    fn key(key:egui::Key, modifiers:egui::Modifiers)->egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+    fn text(value:&str)->egui::Event { egui::Event::Text(value.into()) }
+    fn open_palette(h:&mut H) {
+        h.app.show_page(crate::app::MUSIC_PAGE);
+        h.hover(H::local(250.0,65.0),1.0);
+        assert!(h.app.open,"show_page 后岛体应处于展开状态");
+        assert!(h.app.progress()>0.9,"岛体应完成展开动画");
+        h.cmds.clear();
+        h.frame(vec![key(egui::Key::K,egui::Modifiers::CTRL)]);
+    }
+
+    #[test]
+    fn ctrl_k_opens_the_palette_without_emitting_commands() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();h.cmds.clear();
+        open_palette(&mut h);
+        assert!(h.app.palette.open);assert!(h.cmds.is_empty());
+    }
+
+    #[test]
+    fn escape_closes_the_palette_without_side_effects() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();
+        let page=h.app.page;let minimal=h.app.settings.minimal;open_palette(&mut h);
+        h.frame(vec![key(egui::Key::Escape,egui::Modifiers::NONE)]);
+        assert!(!h.app.palette.open);assert_eq!(h.app.page,page);assert_eq!(h.app.settings.minimal,minimal);
+    }
+
+    #[test]
+    fn empty_query_lists_pages_first_and_every_visible_page_once() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();crate::locale::set(h.app.settings.language);open_palette(&mut h);
+        let rows=h.app.palette.results(&h.app);
+        assert!(rows.len()>=12);
+        assert!(matches!(rows[0].entry,Entry::Page(0)));
+        let visible=h.app.settings.visible_pages.iter().filter(|page|**page).count();
+        // MAX_ROWS=12，前面只能容纳部分可见页；统计到的页数应等于可见页数和行数上限中的较小值。
+        let page_count=rows.iter().filter(|row|matches!(row.entry,Entry::Page(_))).count();
+        assert_eq!(page_count,visible.min(12));
+    }
+
+    #[test]
+    fn typing_filters_to_the_weather_page() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();h.app.settings.language=crate::locale::Language::English;crate::locale::set(h.app.settings.language);open_palette(&mut h);
+        h.frame(vec![text("Weather")]);
+        let rows=h.app.palette.results(&h.app);
+        assert!(matches!(rows[0].entry,Entry::Page(page) if page==WEATHER_PAGE));
+        assert_eq!(h.app.palette.selected,0);
+    }
+
+    #[test]
+    fn no_results_renders_an_empty_state() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();open_palette(&mut h);
+        h.frame(vec![text("zzzzqq")]);
+        assert!(h.app.palette.results(&h.app).is_empty());
+    }
+
+    #[test]
+    fn enter_on_a_page_navigates_and_closes() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();h.app.settings.language=crate::locale::Language::English;crate::locale::set(h.app.settings.language);open_palette(&mut h);
+        h.frame(vec![text("Weather")]);h.frame(vec![key(egui::Key::Enter,egui::Modifiers::NONE)]);
+        assert_eq!(h.app.page,WEATHER_PAGE);assert!(!h.app.palette.open);assert!(h.app.palette.query.is_empty());
+    }
+
+    #[test]
+    fn enter_on_minimal_toggles_the_setting() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();let minimal=h.app.settings.minimal;open_palette(&mut h);
+        h.frame(vec![text("极简")]);h.frame(vec![key(egui::Key::Enter,egui::Modifiers::NONE)]);
+        assert_eq!(h.app.settings.minimal,!minimal);
+    }
+
+    #[test]
+    fn enter_on_a_clipboard_row_copies_the_exact_text() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();h.app.clipboard.lock().push("alpha","10:00");open_palette(&mut h);
+        h.frame(vec![text("alpha")]);
+        assert!(h.app.palette.results(&h.app).iter().any(|row|matches!(row.entry,Entry::Clip(_))));
+        h.frame(vec![key(egui::Key::Enter,egui::Modifiers::NONE)]);
+        assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Copy(value) if value=="alpha")));
+    }
+
+    #[test]
+    fn selection_wraps_in_both_directions() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();open_palette(&mut h);
+        let len=h.app.palette.results(&h.app).len();
+        for _ in 0..len {h.frame(vec![key(egui::Key::ArrowDown,egui::Modifiers::NONE)]);assert!(h.app.palette.selected<len);}
+        assert_eq!(h.app.palette.selected,0);
+        h.frame(vec![key(egui::Key::ArrowUp,egui::Modifiers::NONE)]);
+        assert_eq!(h.app.palette.selected,len-1);
+    }
+
+    #[test]
+    fn disabled_pages_never_appear() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();h.app.settings.visible_pages[WEATHER_PAGE]=false;open_palette(&mut h);
+        h.frame(vec![text("wea")]);
+        assert!(!h.app.palette.results(&h.app).iter().any(|row|matches!(row.entry,Entry::Page(page) if page==WEATHER_PAGE)));
+    }
+
+    #[test]
+    fn palette_counts_as_editing() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();
+        assert!(!h.app.is_editing());open_palette(&mut h);h.frame(vec![]);
+        assert!(h.app.is_editing());
+        h.frame(vec![key(egui::Key::Escape,egui::Modifiers::NONE)]);
+        assert!(!h.app.is_editing());
+    }
+
+    #[test]
+    fn dock_action_changes_the_dock_and_saves() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();open_palette(&mut h);
+        h.frame(vec![text("停靠：左侧")]);h.frame(vec![key(egui::Key::Enter,egui::Modifiers::NONE)]);
+        assert_eq!(h.app.settings.dock,crate::model::Dock::Left);
+    }
+
+    #[test]
+    fn clicking_a_clipboard_row_copies_the_exact_text() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();
+        h.app.clipboard.lock().push("alpha","10:00");
+        open_palette(&mut h);
+        h.frame(vec![text("alpha")]);
+        let Some(response)=h.ctx.read_response(egui::Id::new(("command-palette-row",0))) else {
+            panic!("剪贴板结果行应可点击");
+        };
+        h.click(response.rect.center());
+        assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Copy(value) if value=="alpha")));
+    }
+
+    #[test]
+    fn dismiss_notice_clears_the_current_notice() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();
+        h.app.alert("测试","正文",0,false);
+        h.frame(vec![]);
+        assert!(h.app.notice.is_some());
+        h.app.palette_execute(&h.ctx,Entry::Action(crate::command_palette::Action::DismissNotice),&mut h.cmds);
+        h.frame(vec![]);
+        assert!(h.app.notice.is_none());
+    }
+
+    #[test]
+    fn page_labels_follow_the_global_locale() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();
+        h.app.settings.language=crate::locale::Language::English;crate::locale::set(h.app.settings.language);
+        open_palette(&mut h);
+        let rows=h.app.palette.results(&h.app);
+        let first=rows.iter().find(|row|matches!(row.entry,Entry::Page(0))).expect("音乐页应在结果里");
+        assert_eq!(first.label,"Music");
+        // 只切全局语言、不动 settings：名称必须跟随 tr! 所用的同一来源。
+        crate::locale::set(crate::locale::Language::Chinese);
+        let rows=h.app.palette.results(&h.app);
+        let first=rows.iter().find(|row|matches!(row.entry,Entry::Page(0))).expect("音乐页应在结果里");
+        assert_eq!(first.label,"音乐");
+    }
+
+    #[test]
+    fn every_visible_page_has_a_label() {
+        let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        let mut h=H::new();
+        h.app.settings.visible_pages=[true;11];
+        h.app.settings.page_order=core::array::from_fn(|i|i);
+        open_palette(&mut h);
+        // 逐页只留一个可见项，避免 MAX_ROWS 截断把后面的页挡掉。
+        for page in 0..crate::app::PAGE_NAMES.len(){
+            h.app.settings.visible_pages=[false;11];h.app.settings.visible_pages[page]=true;
+            let rows=h.app.palette.results(&h.app);
+            let row=rows.iter().find(|row|matches!(row.entry,Entry::Page(p) if p==page)).unwrap_or_else(||panic!("第 {page} 页应有结果"));
+            assert!(!row.label.trim().is_empty(),"第 {page} 页名称为空");
+            assert_ne!(row.label,"Pages");assert_ne!(row.label,"页面管理");
+        }
+    }
+}

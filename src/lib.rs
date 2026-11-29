@@ -30,6 +30,7 @@ pub mod child_process;
 mod settings_window;
 pub mod bt;
 mod bluetooth_ui;
+mod command_palette;
 pub mod calendar;
 mod calendar_ui;
 mod local_calendar;

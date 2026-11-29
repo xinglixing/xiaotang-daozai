@@ -646,7 +646,7 @@ impl App {
     fn weather_can_refresh(&self)->bool {
         self.module_on(WEATHER_PAGE)&&if self.weather_source.displayed==crate::weather_source_ui::Provider::Qweather {self.weather_source.client.is_some()&&self.weather_source.runtime.can_refresh(chrono::Utc::now().timestamp())}else{self.weather.can_refresh(&self.settings.weather_city,self.t)}
     }
-    fn weather_refresh(&mut self){
+    pub(crate) fn weather_refresh(&mut self){
         if !self.module_on(WEATHER_PAGE){return;}
         if self.weather_source.displayed==crate::weather_source_ui::Provider::Qweather {if !cfg!(test){if let Some(client)=&self.weather_source.client {self.weather_source.runtime.refresh(client,chrono::Utc::now().timestamp(),true);}}}
         else{self.weather.refresh_manual(&self.settings.weather_city,self.t);}
