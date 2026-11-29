@@ -993,6 +993,7 @@ pub struct App {
     pub(crate) notification_apps:model::NotificationApps,
     pub(crate) subpage:Option<usize>,
     pub(crate) task_dialog:Option<crate::extras::TaskDraft>,
+    pub(crate) palette: crate::command_palette::Palette,
     pub listener_status: String,
     pub(crate) notification_bell_until: f64,
     pub(crate) notification_bell_at: f64,
@@ -1224,6 +1225,7 @@ impl App {
             #[cfg(feature="sdk-js")]
             settings_plugin:None,
             forced_open_until:0.0, settings_open:false, settings_window:std::sync::Arc::new(std::sync::Mutex::new(crate::settings_window::State::load())), displays:Vec::new(), browser_at_top:false, browser_minimal_active:false, glass_tint:0.0, fluid:Default::default(), fluid_origin:Pos2::ZERO, fluid_art:None, fluid_title:String::new(), screen:None, horizontal_width:WIN_W, settings_focus_requested:false, settings_tab:0, settings_category:0, messenger_statuses:Default::default(), notification_apps:model::NotificationApps::load(), subpage:None, task_dialog:None,
+            palette: Default::default(),
             listener_status: crate::tr!("尚未连接", "Not connected").into(),
             notification_bell_until: 0.0, notification_bell_at: -10.0, notice: None, hud_notice: None, hud_alpha: 0.0, notice_width:Spring::new(0.0,CLOSE.0,CLOSE.1), notice_details:false, pending_messengers:Vec::new(), messenger_scroll:0.0, alerts: Default::default(), history: Default::default(), pending: vec![],
             #[cfg(windows)]
@@ -1981,7 +1983,7 @@ impl App {
         { 0 }
     }
 
-    fn navigation_pages(&self) -> impl Iterator<Item=usize> + '_ {
+    pub(crate) fn navigation_pages(&self) -> impl Iterator<Item=usize> + '_ {
         #[cfg(feature="sdk-js")]
         let status_pages = self.status_pages.as_slice();
         #[cfg(not(feature="sdk-js"))]
@@ -2102,7 +2104,7 @@ impl App {
     pub fn is_editing(&self) -> bool {
         #[cfg(feature="sdk-js")]
         if self.plugin_form_focused { return true; }
-        self.adding || self.editing.is_some() || self.todo_choosing || self.task_dialog.is_some() || self.calendar.draft.is_some() || self.settings_editing
+        self.palette.open || self.adding || self.editing.is_some() || self.todo_choosing || self.task_dialog.is_some() || self.calendar.draft.is_some() || self.settings_editing
     }
 
     pub fn foreground_changed(&mut self,ctx:&egui::Context) {
@@ -2422,6 +2424,26 @@ impl App {
             if self.page==CALENDAR_PAGE {self.request_calendar_month(false);}
         }
         let mut cmds = Vec::new();
+
+        if self.open {
+            let results = if self.palette.open { self.palette.results(self) } else { Vec::new() };
+            let palette_len = results.len();
+            self.palette.selected = self.palette.selected.min(palette_len.saturating_sub(1));
+            if self.palette.open {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { self.palette.close(); }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) { self.palette.move_selection(1, palette_len); }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) { self.palette.move_selection(-1, palette_len); }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+                    if let Some(row)=results.get(self.palette.selected) {
+                        let entry=row.entry.clone();
+                        self.palette_execute(&ctx, entry, &mut cmds);
+                    }
+                    self.palette.close();
+                }
+            } else if !self.is_editing() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K)) {
+                self.palette.open();
+            }
+        }
 
         self.tick(env, dt, elapsed);
         #[cfg(all(windows, feature="sdk-js"))]
@@ -2941,6 +2963,7 @@ impl App {
             } else {origin};
             self.toast_layer(&Card::new(ui,toast_origin,win),if bottom {-36.0}else{h+8.0})
         }else{None};
+        let palette_rect=if self.open && self.palette.open && self.reveal>0.9 { self.draw_palette(ui,panel,win,&mut cmds) } else { None };
         if !plugin_notice_detail && (self.adding||self.editing.is_some()) && reveal > 0.9 && self.page == 4 && self.page_e() > 0.25 {
             self.input_field(ui, origin, &mut cmds);
         }
@@ -2976,6 +2999,7 @@ impl App {
         if let Some(r)=messenger_rect{region=region.union(r.expand(5.0));}
         if let Some(rect)=notice_shape {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=notice_details {region=region.union(rect.expand(12.0));}
+        if let Some(rect)=palette_rect {region=region.union(rect.expand(8.0));}
         // 胶囊上方留空的那一小条也要在窗口区域内，阴影才不会被截断。
         if pill && bottom {region.max.y=win.bottom();} else if pill && !side {region.min.y=region.min.y.min(win.top());}
         // 浅色皮肤：把这一帧岛体内容统一换成皮肤配色。
@@ -3007,6 +3031,7 @@ impl App {
                 shapes.push(GlassShape::Round(rel(r),radius));
             }
             if let Some(r)=floating_toast {shapes.push(GlassShape::Round(rel(r),11.0));}
+            if let Some(r)=palette_rect {shapes.push(GlassShape::Round(rel(r),10.0));}
             shapes.extend(tooltips.iter().map(|r|GlassShape::Round(rel(*r),6.0)));
             shapes
         };
@@ -3111,7 +3136,7 @@ impl App {
         let file_drop_zone = shelf_drop_zone();
         FrameOut {
             geometry_transitioning,
-            region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
+            region: rel(floating_toast.into_iter().chain(palette_rect).chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
             glass: glass_region,
             blur: glass_skin && self.settings.glass_blur,
             #[cfg(all(windows, feature = "sdk-material"))]
@@ -3121,7 +3146,7 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             watch_outside_hover:opening_area_hovered && !inside,
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
-            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
+            notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).chain(palette_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
             expanded: self.open,
@@ -4596,6 +4621,73 @@ impl App {
         tc.fill(PW / 2.0 - w / 2.0, y, w, 22.0, 11.0, Color32::from_rgb(44, 44, 48));
         tc.text(PW / 2.0, y + 15.0, &msg, size::BODY, W::Regular, theme::WHITE, H::Center);
         Some(tc.rect(PW/2.0-w/2.0,y,w,22.0))
+    }
+
+    fn draw_palette(&mut self, ui:&mut egui::Ui, panel:Rect, win:Rect, cmds:&mut Vec<Cmd>)->Option<Rect> {
+        let results=self.palette.results(self);
+        let height=36.0+24.0*results.len().min(crate::command_palette::MAX_ROWS) as f32;
+        let width=300.0_f32;
+        let mut rect=Rect::from_min_size(Pos2::new(panel.center().x-width/2.0,panel.top()+8.0),Vec2::new(width,height));
+        rect.min.x=rect.min.x.max(win.left()+6.0);
+        rect.max.x=rect.max.x.min(win.right()-6.0);
+        rect.max.y=rect.max.y.min(win.bottom()-6.0);
+        let painter=ui.painter_at(rect.expand(2.0));
+        painter.rect_filled(rect,10.0,self.island_overlay_fill());
+        if self.effective_skin().is_glass() {
+            painter.rect_stroke(rect,10.0,egui::Stroke::new(1.0_f32,self.glass_rim()),egui::StrokeKind::Inside);
+        }
+        let mut palette_ui=ui.new_child(egui::UiBuilder::new().id_salt("command-palette").max_rect(rect.shrink2(Vec2::new(10.0,7.0))).sense(egui::Sense::click()));
+        let just_opened=std::mem::take(&mut self.palette.focus);
+        let query=palette_ui.add(egui::TextEdit::singleline(&mut self.palette.query).id(egui::Id::new("command-palette-query"))
+            .frame(false).desired_width(palette_ui.available_width()).margin(egui::Margin::ZERO)
+            .font(theme::font(12.0,W::Regular)).hint_text(egui::RichText::new(crate::tr!("输入命令或搜索…", "Type a command or search…")).color(theme::DIM)));
+        if just_opened {query.request_focus();}
+        palette_ui.add_space(6.0);
+        for (index,row) in results.iter().enumerate() {
+            let top=palette_ui.cursor().top();
+            let row_rect=Rect::from_min_size(Pos2::new(palette_ui.min_rect().left(),top),Vec2::new(palette_ui.available_width(),18.0));
+            let selected=index==self.palette.selected;
+            let row_id=egui::Id::new(("command-palette-row",index));
+            if selected {palette_ui.painter().rect_filled(row_rect,6.0,Color32::from_white_alpha(22));}
+            palette_ui.painter().text(Pos2::new(row_rect.left()+6.0,row_rect.center().y),egui::Align2::LEFT_CENTER,row.label.as_str(),theme::font(11.5,W::Regular),if selected {Color32::WHITE} else {Color32::from_gray(214)});
+            let hint_width=palette_ui.painter().layout_no_wrap(row.hint.clone(),theme::font(10.0,W::Regular),Color32::from_gray(154)).size().x;
+            palette_ui.painter().text(Pos2::new(row_rect.right()-hint_width,row_rect.center().y),egui::Align2::LEFT_CENTER,row.hint.as_str(),theme::font(10.0,W::Regular),Color32::from_gray(154));
+            if palette_ui.interact(row_rect,row_id,egui::Sense::click()).clicked() {
+                let entry=row.entry.clone();
+                self.palette_execute(palette_ui.ctx(),entry,cmds);
+                self.palette.close();
+            }
+        }
+        if results.is_empty() {
+            palette_ui.label(egui::RichText::new(crate::tr!("没有匹配的命令", "No matching commands")).color(theme::DIM).font(theme::font(11.0,W::Regular)));
+        }
+        Some(rect)
+    }
+
+    pub(crate) fn palette_execute(&mut self, ctx:&egui::Context, entry:crate::command_palette::Entry, cmds:&mut Vec<Cmd>) {
+        match entry {
+            crate::command_palette::Entry::Page(page)=>self.show_page(page),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::Minimal)=>self.set_minimal(!self.settings.minimal),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::Pet)=>self.set_pet(!self.settings.pet),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::HoldOpen)=>self.hold_open=!self.hold_open,
+            crate::command_palette::Entry::Action(crate::command_palette::Action::Settings)=>self.open_settings(),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::Calendar)=>self.open_calendar(None),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::FocusToggle)=>self.toggle_focus(),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::Mute)=>cmds.push(Cmd::ToggleMute),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::RefreshWeather)=>self.weather_refresh(),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::RefreshQuota)=>cmds.push(Cmd::QuotaRefresh),
+            crate::command_palette::Entry::Action(crate::command_palette::Action::Dock(dock))=>{self.settings.dock=dock;self.settings.save();}
+            crate::command_palette::Entry::Action(crate::command_palette::Action::DismissNotice)=>{
+                if self.notice.as_ref().and_then(|notice|notice.messenger()).is_some() {self.notification_bell_until=0.0;}
+                self.notice=None;
+            },
+            crate::command_palette::Entry::Clip(index)=>{
+                // 索引只在同一帧的剪贴板快照里有效。
+                let items=self.clipboard.lock().items.clone();
+                if let Some(item)=items.get(index) {cmds.push(Cmd::Copy(item.text.clone()));}
+            },
+        }
+        let _=ctx;
     }
 
     // ---------------------------------------------------------------
