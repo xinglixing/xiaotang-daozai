@@ -1459,6 +1459,7 @@ struct H {
     media: crate::smtc::NowPlaying,
     power: (Option<u8>, bool),
     network: Option<bool>,
+    screen: Option<Rect>,
     system_idle: Option<f64>,
     screen_locked: bool,
     fullscreen: bool,
@@ -1470,6 +1471,13 @@ struct H {
 
 impl H {
     fn new() -> Self {Self::with_data(None)}
+    fn saved_profile() -> std::path::PathBuf {
+        let dir=std::env::temp_dir().join(format!("daozai-seed-{}-{}",std::process::id(),rand_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.txt"),"resident_date=lunar\n").unwrap();
+        std::env::set_var("DAOZAI_DATA_DIR",&dir);
+        dir
+    }
     /// `seed` 里的文件先复制进测试数据目录，用来按某份真实设置复现画面。
     fn with_data(seed:Option<&std::path::Path>) -> Self {
         let dir = std::env::temp_dir().join(format!("daozai-test-{}-{}", std::process::id(), rand_id()));
@@ -1482,7 +1490,7 @@ impl H {
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
         let ctx = egui::Context::default();
         let app = App::new(&ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
-        Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,top_bar_notice:None,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,system_idle:None,screen_locked:false,fullscreen:false,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
+        Self { ctx, app, t: 0.0, cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,top_bar_notice:None,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,screen:None,system_idle:None,screen_locked:false,fullscreen:false,browser_at_top:None,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.t += 1.0 / 60.0;
@@ -1508,6 +1516,7 @@ impl H {
             battery:self.power.0,
             charging:self.power.1,
             network:self.network,
+            screen:self.screen,
             idle_seconds:self.system_idle,
             screen_locked:self.screen_locked,
             fullscreen_hidden:self.fullscreen && self.app.settings.hide_fullscreen,
@@ -3577,6 +3586,7 @@ fn resident_quota_moves_left_and_releases_battery_space(){
 fn resident_date_modes_are_independent_of_the_clock() {
     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
+    h.app.settings.resident_date=ResidentDate::Off;
     h.app.settings.pet=false;
     h.power=(Some(76),false);
     h.quota_accounts(3);
@@ -3591,9 +3601,7 @@ fn resident_date_modes_are_independent_of_the_clock() {
         )),
         _=>None,
     });
-    let profile=std::path::PathBuf::from(std::env::var_os("DAOZAI_DATA_DIR").unwrap());
-    std::fs::create_dir_all(&profile).unwrap();
-    std::fs::write(profile.join("settings.txt"),"resident_date=lunar\n").unwrap();
+    let profile=H::saved_profile();
     assert_eq!(crate::model::Settings::load().resident_date,ResidentDate::Lunar);
     let mut single_font=[0.0;2];
     for (mode,show_clock) in [
@@ -3633,6 +3641,73 @@ fn resident_date_modes_are_independent_of_the_clock() {
         let saved=crate::model::Settings::load();
         assert_eq!((saved.resident_date,saved.show_clock),(mode,show_clock));
     }
+}
+
+#[test]
+fn resident_date_auto_is_the_default_and_old_keys_still_load(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    use crate::model::ResidentDate;
+    assert_eq!(crate::model::Settings::default().resident_date,ResidentDate::Auto);
+    assert_eq!(ResidentDate::Auto.key(),"auto");
+    assert_eq!(ResidentDate::parse("auto"),ResidentDate::Auto);
+    assert_eq!(ResidentDate::parse("bogus"),ResidentDate::Auto);
+    assert_eq!(ResidentDate::parse(""),ResidentDate::Auto);
+    for (key,mode) in [("off",ResidentDate::Off),("gregorian",ResidentDate::Gregorian),("lunar-only",ResidentDate::LunarOnly),("lunar",ResidentDate::Lunar)]{
+        assert_eq!(ResidentDate::parse(key),mode);assert_eq!(mode.key(),key);
+    }
+    let profile=H::saved_profile();
+    assert_eq!(crate::model::Settings::load().resident_date,ResidentDate::Lunar,"已保存的旧值不能被新默认覆盖");
+    std::fs::write(profile.join("settings.txt"),"pet=1\n").unwrap();
+    assert_eq!(crate::model::Settings::load().resident_date,ResidentDate::Auto,"缺少该键时用新默认");
+}
+
+#[test]
+fn resident_date_auto_resolves_by_available_width(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    use crate::model::ResidentDate;
+    assert_eq!(ResidentDate::Auto.resolve(true),ResidentDate::Gregorian);
+    assert_eq!(ResidentDate::Auto.resolve(false),ResidentDate::Off);
+    for mode in [ResidentDate::Off,ResidentDate::Gregorian,ResidentDate::LunarOnly,ResidentDate::Lunar]{
+        assert_eq!(mode.resolve(true),mode);assert_eq!(mode.resolve(false),mode);
+    }
+}
+
+#[test]
+fn resident_date_auto_shows_the_date_when_it_fits_and_never_hides_the_clock(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    use crate::model::ResidentDate;
+    let mut h=H::new();h.app.settings.pet=false;h.power=(Some(76),false);
+    let date="10月28日";
+    let text=|h:&H,label:&str|h.shapes.iter().find_map(|s|match &s.shape {egui::Shape::Text(t) if t.galley.text()==label=>Some(()),_=>None});
+    h.app.settings.resident_date=ResidentDate::Auto;h.app.settings.show_clock=true;
+    for _ in 0..90{h.frame(vec![]);}
+    assert!(text(&h,date).is_some(),"空间足够时自动模式应显示日期");
+    assert!(text(&h,"09:41").is_some(),"自动模式不能隐藏时钟");
+    h.app.settings.show_clock=false;
+    for _ in 0..90{h.frame(vec![]);}
+    assert!(text(&h,date).is_some(),"没有时钟时日期仍应显示");
+    assert!(text(&h,"09:41").is_none());
+}
+
+#[test]
+fn resident_date_auto_hides_the_date_when_the_bar_is_full(){
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    use crate::model::ResidentDate;
+    let mut h=H::new();h.app.settings.pet=false;h.power=(Some(76),false);h.quota_accounts(3);
+    h.bt=vec![crate::bt::Device{battery:Some(50),..Default::default()}];
+    h.app.horizontal_width=200.0;
+    // 屏幕宽 200 时上限 168；扣除既有布局约 157 后，剩余 11 放不下约 40 的日期宽度。
+    h.screen=Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(200.0,WIN_H)));
+    let date="10月28日";
+    let text=|h:&H,label:&str|h.shapes.iter().find_map(|s|match &s.shape {egui::Shape::Text(t) if t.galley.text()==label=>Some(()),_=>None});
+    h.app.settings.resident_date=ResidentDate::Auto;h.app.settings.show_clock=true;
+    for _ in 0..120{h.frame(vec![]);}
+    assert!(text(&h,date).is_none(),"放不下时自动模式应隐藏日期");
+    assert!(text(&h,"09:41").is_some(),"隐藏日期时不能连时钟一起隐藏");
+    // 同样宽度下显式公历不受影响：自动模式只在放不下时才退让。
+    h.app.settings.resident_date=ResidentDate::Gregorian;
+    for _ in 0..120{h.frame(vec![]);}
+    assert!(text(&h,date).is_some(),"显式公历不应被自动让位逻辑隐藏");
 }
 
 #[test]
@@ -8616,7 +8691,7 @@ fn clock_seconds_formats_and_persists(){
 fn clock_residency_only_hides_the_collapsed_clock(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for (seconds,twelve,period) in [(false,false,0),(true,false,0),(true,true,2)] {
-        let mut h=H::new();h.app.settings.pet=false;h.power=(Some(76),false);h.quota_accounts(2);
+        let mut h=H::new();h.app.settings.pet=false;h.app.settings.resident_date=crate::model::ResidentDate::Off;h.power=(Some(76),false);h.quota_accounts(2);
         h.app.settings.clock_seconds=seconds;h.app.settings.clock_12h=twelve;h.app.settings.clock_period=period;
         h.app.weather.snapshot=Some(crate::weather::Snapshot{temp:19.0,..Default::default()});
         let digits=if seconds {if twelve{"9:41:00"}else{"09:41:00"}}else{"09:41"};
@@ -8653,7 +8728,7 @@ fn clock_residency_switch_in_page_management_saves(){
         raster.update_textures(&root.textures_delta);raster.update_textures(&child.textures_delta);h.shapes=child.shapes;
     }
     for dark in [true,false] {
-        let mut h=H::new();h.app.settings.settings_theme=if dark{crate::settings_theme::SettingsTheme::Dark}else{crate::settings_theme::SettingsTheme::Light};
+        let mut h=H::new();h.app.settings.resident_date=crate::model::ResidentDate::Off;h.app.settings.settings_theme=if dark{crate::settings_theme::SettingsTheme::Dark}else{crate::settings_theme::SettingsTheme::Light};
         h.app.settings_tab=10;h.app.open_settings();h.ctx.set_embed_viewports(false);
         let mut raster=crate::preview_raster::Raster::new(780,1400);
         assert!(h.app.settings.show_clock,"已有配置默认保持时间常驻");
@@ -9393,7 +9468,7 @@ fn deepseek_connection_preview(){
 
 #[test]
 fn deepseek_resident_preview_does_not_overlap_icons(){
-    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.quota_accounts(2);h.app.settings.skin=crate::model::Skin::Classic;
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.quota_accounts(2);h.app.settings.skin=crate::model::Skin::Classic;h.app.settings.resident_date=crate::model::ResidentDate::Off;
     let id=h.app.quota.config.connect_deepseek("preview".into(),"DeepSeek".into());h.app.quota_event(crate::quota::Event{id,result:crate::quota::parse(crate::quota::Provider::DeepSeek,&serde_json::json!({"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"12800","topped_up_balance":"12800","granted_balance":"0"}]}))});
     let mut raster=crate::preview_raster::Raster::new(1200,380);
     for frame in 0..8{

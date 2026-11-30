@@ -1,5 +1,6 @@
 //! 常驻组件按实际占位排布，并在开关变化时连续补位。
 use crate::anim::{smoothstep, Spring};
+use eframe::egui;
 
 pub(crate) const CLOCK: usize = 0;
 pub(crate) const BATTERY: usize = 1;
@@ -170,6 +171,11 @@ impl Layout {
     }
     pub(crate) fn set_clock_width(&mut self,width:f32){
         self.resize(CLOCK,width-self.widths[CLOCK]);
+    }
+    /// 只有时间、没有日期时时钟组占用的宽度，与 `ResidentDay::group_width` 的口径一致。
+    pub(crate) fn clock_only_width(ctx:&egui::Context,clock:Option<&str>)->f32{
+        let Some(clock)=clock else{return 0.0};
+        crate::paint::clock_width_text(ctx,clock,crate::theme::size::PILL_CLOCK)
     }
     pub fn balance_tail(&mut self,position:usize,extra:f32){self.widen(quota_slot(position),extra);}
     pub fn widen_clock(&mut self, extra:f32) {self.widen(CLOCK,extra);}

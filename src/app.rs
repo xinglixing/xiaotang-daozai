@@ -982,8 +982,8 @@ pub struct App {
     pub(crate) fluid_origin:Pos2,
     fluid_art:Option<egui::TextureId>,
     fluid_title:String,
-    screen:Option<Rect>,
-    horizontal_width: f32,
+    pub(crate) screen:Option<Rect>,
+    pub(crate) horizontal_width: f32,
     pub(crate) settings_focus_requested:bool,
     pub(crate) settings_tab:usize,
     #[cfg(feature="sdk-js")]
@@ -2480,12 +2480,18 @@ impl App {
         if self.page!=PERFORMANCE_PAGE {self.performance.view=None;}
         if performance_bar {layout.add_performance(self.settings.performance_bar.width(self.settings.performance_visible_metrics(),&self.settings.performance_metric_order));}
         for (position,extra) in self.quota_balance_layout(&ctx){layout.balance_tail(position,extra);}
-        let resident_day=if self.settings.resident_date==model::ResidentDate::Off {None}else{
-            chrono::NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").ok()
-                .and_then(|today|ResidentDay::new(self.settings.resident_date,today))
-        };
+        let today=chrono::NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").ok();
+        // 侧边停靠纵向空间充足，自动模式直接按公历；上下停靠先量再定放不放得下。
+        let date_mode=if self.side(){self.settings.resident_date.resolve(true)}else{match self.settings.resident_date{
+            model::ResidentDate::Auto=>model::ResidentDate::Gregorian,other=>other}};
+        let candidate=today.as_ref().and_then(|today|ResidentDay::new(date_mode,*today));
+        let clock=self.settings.show_clock.then(||self.settings.clock_text(&env.clock));
+        // 自动模式：只看日期比单独的时钟多占多少；多出来的部分放得下才保留。
+        let resident_day=candidate.filter(|day|self.settings.resident_date!=model::ResidentDate::Auto
+            || self.side()
+            || day.group_width(&ctx,clock.as_deref())-crate::bar_layout::Layout::clock_only_width(&ctx,clock.as_deref())
+                <=self.resident_limit()-layout.width);
         if let Some(day)=resident_day.as_ref() {
-            let clock=self.settings.show_clock.then(||self.settings.clock_text(&env.clock));
             layout.set_clock_width(day.group_width(&ctx,clock.as_deref()));
         }else {
             if self.settings.clock_period!=0 {layout.widen_clock(40.0);}

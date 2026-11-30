@@ -1035,6 +1035,12 @@ pub fn clock_width(c:&Card,text:&str,size:f32)->f32 {
     let (digits,period,_) = clock_parts(text);
     c.text_w(digits,size,W::Bold) + if period.is_empty() {0.0} else {4.0+c.text_w(period,size*0.72,W::Semibold)}
 }
+/// 与 `clock_width` 相同的度量，但直接从 egui 上下文量，供布局阶段在没有 Card 时使用。
+pub fn clock_width_text(ctx:&egui::Context,text:&str,size:f32)->f32{
+    let (digits,period,_)=clock_parts(text);
+    let measure=|t:&str,s:f32,w:W|ctx.fonts(|f|f.layout_no_wrap(t.to_owned(),theme::font(s,w),theme::WHITE).size().x);
+    measure(digits,size,W::Bold)+if period.is_empty(){0.0}else{4.0+measure(period,size*0.72,W::Semibold)}
+}
 pub fn clock(c:&Card,x:f32,y:f32,text:&str,size:f32) {
     let (digits,period,suffix)=clock_parts(text);
     let mut number_x=x;

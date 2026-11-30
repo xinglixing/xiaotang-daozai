@@ -55,7 +55,7 @@ pub(crate) enum ResidentDay {
 impl ResidentDay {
     pub(crate) fn new(mode: ResidentDate, date: NaiveDate) -> Option<Self> {
         match mode {
-            ResidentDate::Off => None,
+            ResidentDate::Off | ResidentDate::Auto => None,
             ResidentDate::LunarOnly => lunar_calendar::for_date(date).map(Self::LunarOnly),
             ResidentDate::Gregorian | ResidentDate::Lunar => {
                 let short = format!("{}/{}", date.month(), date.day());

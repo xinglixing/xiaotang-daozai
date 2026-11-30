@@ -2472,6 +2472,7 @@ impl App {
                             let mut date_modes=|ui:&mut egui::Ui|{
                                 use crate::model::ResidentDate;
                                 let modes=[
+                                    (ResidentDate::Auto,crate::tr!("自动", "Auto")),
                                     (ResidentDate::Off,crate::tr!("关闭", "Off")),
                                     (ResidentDate::LunarOnly,crate::tr!("仅农历", "Lunar Only")),
                                     (ResidentDate::Gregorian,crate::tr!("仅公历", "Gregorian Only")),
